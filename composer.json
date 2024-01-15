@@ -1,0 +1,26 @@
+{
+  "name": "pszewczykpl/php-cron-expression-explainer",
+  "description": "PHP 8.3 cron expression parser, natural-English explainer, next-runs calculator, and multi-job collision detector.",
+  "type": "library",
+  "license": "MIT",
+  "authors": [
+    {
+      "name": "Piotr Szewczyk",
+      "email": "pszewczykpl@gmail.com"
+    }
+  ],
+  "require": {
+    "php": "^8.3"
+  },
+  "autoload": {
+    "psr-4": {
+      "Pszewczyk\\CronExplainer\\": "src/"
+    }
+  },
+  "bin": [
+    "bin/cron-explain"
+  ],
+  "scripts": {
+    "test": "php tests/run.php"
+  }
+}

@@ -5,12 +5,25 @@ declare(strict_types=1);
 namespace Pszewczyk\CronExplainer\Parser;
 
 use Pszewczyk\CronExplainer\Enum\FieldType;
+use Pszewczyk\CronExplainer\Enum\Month;
+use Pszewczyk\CronExplainer\Enum\Weekday;
 use Pszewczyk\CronExplainer\Exception\InvalidCronExpressionException;
 use Pszewczyk\CronExplainer\Model\CronExpression;
 use Pszewczyk\CronExplainer\Model\CronField;
 
 final class CronParser
 {
+    /** @var array<string, string> */
+    public const array MACROS = [
+        '@yearly' => '0 0 1 1 *',
+        '@annually' => '0 0 1 1 *',
+        '@monthly' => '0 0 1 * *',
+        '@weekly' => '0 0 * * 0',
+        '@daily' => '0 0 * * *',
+        '@midnight' => '0 0 * * *',
+        '@hourly' => '0 * * * *',
+    ];
+
     public function parse(string $expression): CronExpression
     {
         $trimmed = trim(preg_replace('/\s+/', ' ', $expression) ?? '');
@@ -18,7 +31,18 @@ final class CronParser
             throw InvalidCronExpressionException::forExpression($expression, 'expression is empty');
         }
 
-        $parts = explode(' ', $trimmed);
+        $macro = null;
+        $expanded = $trimmed;
+        $lower = strtolower($trimmed);
+        if (str_starts_with($lower, '@')) {
+            if (!isset(self::MACROS[$lower])) {
+                throw InvalidCronExpressionException::forExpression($expression, "unknown macro '{$trimmed}'");
+            }
+            $macro = $lower;
+            $expanded = self::MACROS[$lower];
+        }
+
+        $parts = explode(' ', $expanded);
         if (count($parts) !== CronExpression::STANDARD_FIELD_COUNT) {
             throw InvalidCronExpressionException::forExpression(
                 $expression,
@@ -33,6 +57,7 @@ final class CronParser
             dayOfMonth: $this->parseField($parts[2], FieldType::DayOfMonth, $trimmed),
             month: $this->parseField($parts[3], FieldType::Month, $trimmed),
             dayOfWeek: $this->parseField($parts[4], FieldType::DayOfWeek, $trimmed),
+            macro: $macro,
         );
     }
 
@@ -106,10 +131,10 @@ final class CronParser
             if (count($rangeParts) !== 2) {
                 throw InvalidCronExpressionException::forExpression($fullExpression, "invalid range '{$token}'");
             }
-            $start = $this->parseNumber($rangeParts[0], $type, $fullExpression);
-            $end = $this->parseNumber($rangeParts[1], $type, $fullExpression);
+            $start = $this->parseValue($rangeParts[0], $type, $fullExpression);
+            $end = $this->parseValue($rangeParts[1], $type, $fullExpression);
         } else {
-            $start = $this->parseNumber($base, $type, $fullExpression);
+            $start = $this->parseValue($base, $type, $fullExpression);
             $end = $step !== null ? $max : $start;
         }
 
@@ -122,10 +147,24 @@ final class CronParser
         return ['values' => $result, 'step' => $step];
     }
 
-    private function parseNumber(string $value, FieldType $type, string $fullExpression): int
+    private function parseValue(string $value, FieldType $type, string $fullExpression): int
     {
+        if ($type === FieldType::Month) {
+            $month = Month::fromAlias($value);
+            if ($month !== null) {
+                return $month->value;
+            }
+        }
+
+        if ($type === FieldType::DayOfWeek) {
+            $weekday = Weekday::fromAlias($value);
+            if ($weekday !== null) {
+                return $weekday->value;
+            }
+        }
+
         if ($value === '' || !ctype_digit($value)) {
-            throw InvalidCronExpressionException::forExpression($fullExpression, "invalid numeric value '{$value}' for {$type->value}");
+            throw InvalidCronExpressionException::forExpression($fullExpression, "invalid value '{$value}' for {$type->value}");
         }
 
         $num = (int) $value;

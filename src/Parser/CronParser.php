@@ -72,6 +72,20 @@ final class CronParser
             );
         }
 
+        if ($type === FieldType::DayOfMonth) {
+            $extended = $this->tryParseExtendedDayOfMonth($raw, $fullExpression);
+            if ($extended !== null) {
+                return $extended;
+            }
+        }
+
+        if ($type === FieldType::DayOfWeek) {
+            $extended = $this->tryParseExtendedDayOfWeek($raw, $fullExpression);
+            if ($extended !== null) {
+                return $extended;
+            }
+        }
+
         $tokens = explode(',', $raw);
         $values = [];
         $singleStep = null;
@@ -98,6 +112,85 @@ final class CronParser
             isWildcard: false,
             step: $singleStep,
         );
+    }
+
+    private function tryParseExtendedDayOfMonth(string $raw, string $fullExpression): ?CronField
+    {
+        $upper = strtoupper($raw);
+
+        if ($upper === 'L') {
+            return new CronField(
+                type: FieldType::DayOfMonth,
+                raw: $upper,
+                values: [],
+                isLastDayOfMonth: true,
+            );
+        }
+
+        if (preg_match('/^L-(\d+)$/', $upper, $matches) === 1) {
+            $offset = (int) $matches[1];
+            if ($offset < 1 || $offset > 30) {
+                throw InvalidCronExpressionException::forExpression($fullExpression, "invalid L-offset '{$raw}'");
+            }
+            return new CronField(
+                type: FieldType::DayOfMonth,
+                raw: $upper,
+                values: [],
+                isLastDayOfMonth: true,
+                lastDayOffset: $offset,
+            );
+        }
+
+        if (preg_match('/^(\d+)W$/', $upper, $matches) === 1) {
+            $day = (int) $matches[1];
+            if ($day < 1 || $day > 31) {
+                throw InvalidCronExpressionException::forExpression($fullExpression, "nearest weekday '{$raw}' out of range [1..31]");
+            }
+            return new CronField(
+                type: FieldType::DayOfMonth,
+                raw: $upper,
+                values: [$day],
+                nearestWeekday: $day,
+            );
+        }
+
+        return null;
+    }
+
+    private function tryParseExtendedDayOfWeek(string $raw, string $fullExpression): ?CronField
+    {
+        $upper = strtoupper($raw);
+
+        if (preg_match('/^([A-Z0-9]+)L$/', $upper, $matches) === 1) {
+            $weekday = $this->parseValue($matches[1], FieldType::DayOfWeek, $fullExpression);
+            return new CronField(
+                type: FieldType::DayOfWeek,
+                raw: $upper,
+                values: [$weekday],
+                lastWeekday: $weekday,
+            );
+        }
+
+        if (str_contains($upper, '#')) {
+            $parts = explode('#', $upper);
+            if (count($parts) !== 2 || !ctype_digit($parts[1])) {
+                throw InvalidCronExpressionException::forExpression($fullExpression, "invalid nth-weekday syntax '{$raw}'");
+            }
+            $weekday = $this->parseValue($parts[0], FieldType::DayOfWeek, $fullExpression);
+            $nth = (int) $parts[1];
+            if ($nth < 1 || $nth > 5) {
+                throw InvalidCronExpressionException::forExpression($fullExpression, "nth-weekday occurrence must be between 1 and 5 in '{$raw}'");
+            }
+            return new CronField(
+                type: FieldType::DayOfWeek,
+                raw: $upper,
+                values: [$weekday],
+                nthWeekday: $weekday,
+                nthOccurrence: $nth,
+            );
+        }
+
+        return null;
     }
 
     /**

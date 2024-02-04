@@ -226,6 +226,12 @@ final class CronParser
             }
             $start = $this->parseValue($rangeParts[0], $type, $fullExpression);
             $end = $this->parseValue($rangeParts[1], $type, $fullExpression);
+            if ($start > $end) {
+                throw InvalidCronExpressionException::forExpression(
+                    $fullExpression,
+                    "reversed range '{$token}' in {$type->value}"
+                );
+            }
         } else {
             $start = $this->parseValue($base, $type, $fullExpression);
             $end = $step !== null ? $max : $start;
@@ -253,6 +259,9 @@ final class CronParser
             $weekday = Weekday::fromAlias($value);
             if ($weekday !== null) {
                 return $weekday->value;
+            }
+            if ($value === '7') {
+                return Weekday::Sunday->value;
             }
         }
 

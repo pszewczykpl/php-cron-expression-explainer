@@ -31,35 +31,48 @@ final class NextRunsCalculator
         $tz = $timezone ?? ($from?->getTimezone() ?? new DateTimeZone('UTC'));
         $start = ($from ?? new DateTimeImmutable('now', $tz))->setTimezone($tz);
 
-        $cursor = $start->setTime((int) $start->format('H'), (int) $start->format('i'), 0)
-            ->add(new DateInterval('PT1M'));
+        // Start strictly after $start at minute precision using epoch arithmetic to remain DST-safe.
+        $baseEpoch = $start->getTimestamp() - ($start->getTimestamp() % 60) + 60;
+        $cursor = (new DateTimeImmutable('@' . $baseEpoch))->setTimezone($tz);
+        $limitEpoch = $start->add(new DateInterval(sprintf('P%dY', self::MAX_SEARCH_YEARS)))->getTimestamp();
 
-        $limit = $start->add(new DateInterval(sprintf('P%dY', self::MAX_SEARCH_YEARS)));
         $runs = [];
 
-        while (count($runs) < $count && $cursor <= $limit) {
-            if (!in_array((int) $cursor->format('n'), $expression->month->values, true)) {
-                $cursor = $cursor->modify('first day of next month')->setTime(0, 0, 0);
+        while (count($runs) < $count && $cursor->getTimestamp() <= $limitEpoch) {
+            $month = (int) $cursor->format('n');
+            if (!in_array($month, $expression->month->values, true)) {
+                $nextMonth = $cursor->setDate((int) $cursor->format('Y'), $month, 1)
+                    ->modify('+1 month')
+                    ->setTime(0, 0, 0);
+                $cursor = $nextMonth;
                 continue;
             }
 
             if (!$this->matchesDate($cursor, $expression)) {
-                $cursor = $cursor->modify('+1 day')->setTime(0, 0, 0);
+                $nextDay = $cursor->setTime(0, 0, 0)->modify('+1 day');
+                // Guard against DST transitions where modify('+1 day') could land behind cursor
+                if ($nextDay->getTimestamp() <= $cursor->getTimestamp()) {
+                    $nextDay = (new DateTimeImmutable('@' . ($cursor->getTimestamp() + 3600)))->setTimezone($tz);
+                }
+                $cursor = $nextDay;
                 continue;
             }
 
-            if (!in_array((int) $cursor->format('G'), $expression->hour->values, true)) {
-                $cursor = $cursor->add(new DateInterval('PT1H'))->setTime((int) $cursor->format('G'), 0, 0);
+            $hour = (int) $cursor->format('G');
+            if (!in_array($hour, $expression->hour->values, true)) {
+                $nextHourEpoch = $cursor->getTimestamp() + ((60 - (int) $cursor->format('i')) * 60);
+                $cursor = (new DateTimeImmutable('@' . $nextHourEpoch))->setTimezone($tz);
                 continue;
             }
 
-            if (!in_array((int) $cursor->format('i'), $expression->minute->values, true)) {
-                $cursor = $cursor->add(new DateInterval('PT1M'));
+            $minute = (int) $cursor->format('i');
+            if (!in_array($minute, $expression->minute->values, true)) {
+                $cursor = (new DateTimeImmutable('@' . ($cursor->getTimestamp() + 60)))->setTimezone($tz);
                 continue;
             }
 
             $runs[] = $cursor;
-            $cursor = $cursor->add(new DateInterval('PT1M'));
+            $cursor = (new DateTimeImmutable('@' . ($cursor->getTimestamp() + 60)))->setTimezone($tz);
         }
 
         return $runs;

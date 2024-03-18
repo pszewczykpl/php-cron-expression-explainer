@@ -1,0 +1,160 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+require_once dirname(__DIR__) . '/src/Autoloader.php';
+
+use Pszewczyk\CronExplainer\Autoloader;
+use Pszewczyk\CronExplainer\Exception\InvalidCronExpressionException;
+use Pszewczyk\CronExplainer\Explainer\EnglishExplainer;
+use Pszewczyk\CronExplainer\Model\CronExpression;
+use Pszewczyk\CronExplainer\Model\JobSchedule;
+use Pszewczyk\CronExplainer\Parser\CronParser;
+use Pszewczyk\CronExplainer\Schedule\CollisionDetector;
+use Pszewczyk\CronExplainer\Schedule\NextRunsCalculator;
+
+Autoloader::register();
+
+$args = array_slice($argv, 1);
+$command = $args[0] ?? '--help';
+
+$parser = new CronParser();
+$explainer = new EnglishExplainer();
+$calculator = new NextRunsCalculator();
+$detector = new CollisionDetector($calculator);
+
+function printUsage(): void
+{
+    echo 'cron-explain v' . CronExpression::VERSION . PHP_EOL;
+    echo 'Usage:' . PHP_EOL;
+    echo '  cron-explain explain "<expr>"' . PHP_EOL;
+    echo '  cron-explain next "<expr>" [--count=5] [--tz=UTC] [--from="2024-01-01 00:00:00"]' . PHP_EOL;
+    echo '  cron-explain collisions --job="name|expr|durationSec" [--job=...] [--horizon-hours=24] [--tz=UTC] [--from=...]' . PHP_EOL;
+}
+
+/**
+ * @param list<string> $argvList
+ * @return array{positional: list<string>, options: array<string, list<string>>}
+ */
+function parseArgs(array $argvList): array
+{
+    $positional = [];
+    $options = [];
+
+    foreach ($argvList as $arg) {
+        if (str_starts_with($arg, '--')) {
+            $eq = strpos($arg, '=');
+            if ($eq !== false) {
+                $key = substr($arg, 2, $eq - 2);
+                $val = substr($arg, $eq + 1);
+            } else {
+                $key = substr($arg, 2);
+                $val = '1';
+            }
+            $options[$key][] = $val;
+        } else {
+            $positional[] = $arg;
+        }
+    }
+
+    return ['positional' => $positional, 'options' => $options];
+}
+
+try {
+    if ($command === '--help' || $command === '-h' || $command === 'help') {
+        printUsage();
+        exit(0);
+    }
+
+    if ($command === '--version' || $command === '-v') {
+        echo CronExpression::VERSION . PHP_EOL;
+        exit(0);
+    }
+
+    $parsed = parseArgs(array_slice($args, 1));
+
+    if ($command === 'explain') {
+        $exprRaw = $parsed['positional'][0] ?? '';
+        if ($exprRaw === '') {
+            fwrite(STDERR, 'Error: missing cron expression.' . PHP_EOL);
+            exit(1);
+        }
+        $expr = $parser->parse($exprRaw);
+        echo $explainer->explain($expr) . PHP_EOL;
+        exit(0);
+    }
+
+    if ($command === 'next') {
+        $exprRaw = $parsed['positional'][0] ?? '';
+        if ($exprRaw === '') {
+            fwrite(STDERR, 'Error: missing cron expression.' . PHP_EOL);
+            exit(1);
+        }
+        $count = (int) ($parsed['options']['count'][0] ?? '5');
+        $tzName = $parsed['options']['tz'][0] ?? 'UTC';
+        $tz = new DateTimeZone($tzName);
+        $fromRaw = $parsed['options']['from'][0] ?? null;
+        $from = $fromRaw !== null ? new DateTimeImmutable($fromRaw, $tz) : new DateTimeImmutable('now', $tz);
+
+        $expr = $parser->parse($exprRaw);
+        $runs = $calculator->calculate($expr, $count, $from, $tz);
+        foreach ($runs as $run) {
+            echo $run->format(DateTimeInterface::ATOM) . PHP_EOL;
+        }
+        exit(0);
+    }
+
+    if ($command === 'collisions') {
+        $tzName = $parsed['options']['tz'][0] ?? 'UTC';
+        $tz = new DateTimeZone($tzName);
+        $fromRaw = $parsed['options']['from'][0] ?? null;
+        $from = $fromRaw !== null ? new DateTimeImmutable($fromRaw, $tz) : new DateTimeImmutable('now', $tz);
+        $horizonHours = (int) ($parsed['options']['horizon-hours'][0] ?? '24');
+
+        $jobs = [];
+        foreach ($parsed['options']['job'] ?? [] as $spec) {
+            $parts = explode('|', $spec);
+            if (count($parts) !== 3) {
+                throw new InvalidArgumentException("Invalid --job spec '{$spec}'. Expected 'name|expr|durationSec'.");
+            }
+            $jobs[] = new JobSchedule(
+                name: trim($parts[0]),
+                expression: $parser->parse(trim($parts[1])),
+                durationSeconds: (int) trim($parts[2]),
+                timezone: $tz,
+            );
+        }
+
+        if (count($jobs) < 2) {
+            fwrite(STDERR, 'Error: provide at least two --job entries.' . PHP_EOL);
+            exit(1);
+        }
+
+        $collisions = $detector->detect($jobs, $from, $horizonHours * 3600);
+        if ($collisions === []) {
+            echo "No collisions detected within {$horizonHours}h." . PHP_EOL;
+            exit(0);
+        }
+
+        foreach ($collisions as $c) {
+            echo sprintf(
+                '%s <-> %s | %s .. %s (%ds)%s',
+                $c->firstJob,
+                $c->secondJob,
+                $c->overlapStart->format(DateTimeInterface::ATOM),
+                $c->overlapEnd->format(DateTimeInterface::ATOM),
+                $c->overlapSeconds,
+                PHP_EOL
+            );
+        }
+        exit(0);
+    }
+
+    fwrite(STDERR, "Unknown command: {$command}" . PHP_EOL);
+    printUsage();
+    exit(1);
+} catch (InvalidCronExpressionException|InvalidArgumentException|Throwable $e) {
+    fwrite(STDERR, 'Error: ' . $e->getMessage() . PHP_EOL);
+    exit(1);
+}

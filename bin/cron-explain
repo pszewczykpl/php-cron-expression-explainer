@@ -30,7 +30,7 @@ function printUsage(): void
     echo 'Usage:' . PHP_EOL;
     echo '  cron-explain explain "<expr>"' . PHP_EOL;
     echo '  cron-explain next "<expr>" [--count=5] [--tz=UTC] [--from="2024-01-01 00:00:00"]' . PHP_EOL;
-    echo '  cron-explain collisions --job="name|expr|durationSec" [--job=...] [--horizon-hours=24] [--tz=UTC] [--from=...]' . PHP_EOL;
+    echo '  cron-explain collisions --job="name|expr|durationSec" [--file=jobs.json] [--horizon-hours=24] [--tz=UTC] [--from=...]' . PHP_EOL;
 }
 
 /**
@@ -124,6 +124,34 @@ try {
                 durationSeconds: (int) trim($parts[2]),
                 timezone: $tz,
             );
+        }
+
+        if (isset($parsed['options']['file'][0])) {
+            $filePath = $parsed['options']['file'][0];
+            if (!is_file($filePath)) {
+                throw new InvalidArgumentException("Jobs file not found: {$filePath}");
+            }
+            $rawJson = (string) file_get_contents($filePath);
+            if (!json_validate($rawJson)) {
+                throw new InvalidArgumentException("Invalid JSON in jobs file: {$filePath}");
+            }
+            /** @var mixed $decoded */
+            $decoded = json_decode($rawJson, true, 512, JSON_THROW_ON_ERROR);
+            if (!is_array($decoded)) {
+                throw new InvalidArgumentException('Jobs JSON must be an array of job objects.');
+            }
+            foreach ($decoded as $entry) {
+                if (!is_array($entry) || !isset($entry['name'], $entry['expression'], $entry['durationSeconds'])) {
+                    throw new InvalidArgumentException('Each job entry requires name, expression, and durationSeconds.');
+                }
+                $jobTz = isset($entry['timezone']) ? new DateTimeZone((string) $entry['timezone']) : $tz;
+                $jobs[] = new JobSchedule(
+                    name: (string) $entry['name'],
+                    expression: $parser->parse((string) $entry['expression']),
+                    durationSeconds: (int) $entry['durationSeconds'],
+                    timezone: $jobTz,
+                );
+            }
         }
 
         if (count($jobs) < 2) {
